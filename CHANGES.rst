@@ -1,4 +1,4 @@
-0.3.1 (2026-07-23)
+0.3.1 (2026-12-10)
 ------------------
 
 - Added ``make_snana`` for exporting mean or individual photometry and
