@@ -7,4 +7,3 @@ corner
 
 # Testing dependencies
 pytest
-pytest-mock

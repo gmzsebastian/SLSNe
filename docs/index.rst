@@ -27,6 +27,7 @@ For examples on how to access the data see the list of Tutorials below.
    tutorials/mosfit
    tutorials/evolution
    tutorials/spectra
+   tutorials/snana
 
 License & Attribution
 ---------------------

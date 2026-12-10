@@ -118,9 +118,10 @@ def test_get_kcorr_output_band():
     assert len(phot_kcorr) == 2
 
 
-def test_get_kcorr_calculation(mocker):
+def test_get_kcorr_calculation(monkeypatch):
     phot = Table({'MJD': [55000], 'Telescope': ['P48'], 'Instrument': ['ZTF'], 'System': ['AB'], 'Filter': ['r']})
-    mocker.patch('slsne.utils.quick_cenwave_zeropoint', return_value=(6366.38, 3631.0))
+    monkeypatch.setattr('slsne.lcurve.quick_cenwave_zeropoint',
+                        lambda unused: (6366.38, 3631.0))
     kcorr = get_kcorr(phot, 0.5, peak=55000)
     assert np.isclose(kcorr[0], -0.75398754)
 

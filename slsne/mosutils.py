@@ -11,8 +11,10 @@ from matplotlib import gridspec
 import json
 import os
 from .utils import calc_percentile, quick_cenwave_zeropoint, plot_colors, get_data_table, get_cenwave, get_lc
+from .utils import get_params
 from astropy import units as u
-from .models import slsnni, nickelcobalt, magnetar, tde
+from .models import slsnni, nickelcobalt, magnetar, tde, mod_blackbody, mm83
+from extinction import odonnell94
 from .lcurve import interpolate_1D
 from astropy import table
 import astropy.constants as c
@@ -484,7 +486,7 @@ def plot_params(all_chain, chain_names, data, output_dir, plot_corner=True,
 
 
 def plot_mosfit_lc(data, object_name, explosion_time, redshift, output_dir, plot_ignored=False,
-                   phot=None):
+                   phot=None, xmax=None):
     """
     This function plots the MOSFiT light curve and photometry
     of a supernova.
@@ -505,6 +507,9 @@ def plot_mosfit_lc(data, object_name, explosion_time, redshift, output_dir, plot
         Whether to plot the ignored photometry.
     phot : astropy.table.Table, default None
         The photometry table to plot.
+    xmax : float, default None
+        Upper limit of the x-axis of the light curve plot, in rest-frame
+        days since explosion. Passed to plot_mosfit_lc().
     """
 
     # Get MOSFiT model
@@ -623,7 +628,10 @@ def plot_mosfit_lc(data, object_name, explosion_time, redshift, output_dir, plot
 
     # Plot limits
     xmin = round(np.min([-50, np.min(observed_phase) - 10]))
-    xmax = round(np.max([200, np.max(observed_phase) + 10]) / 10) * 10
+    if xmax is None:
+        xmax = round(np.max([200, np.max(observed_phase) + 10]) / 10) * 10
+    elif xmax <= xmin:
+        raise ValueError(f'xmax ({xmax}) must be larger than xmin ({xmin}).')
     ymin = np.round(np.min([20.0, np.min(phot['Mag']) - 0.5]), 1)
     ymax = np.round(np.max([26.0, np.max(phot['Mag']) + 0.5 + n_offset]), 1)
     delta_time = xmax - xmin
@@ -633,13 +641,16 @@ def plot_mosfit_lc(data, object_name, explosion_time, redshift, output_dir, plot
     plt.gca().invert_yaxis()
     plt.gca().set_xlim(xmin, xmax)
     plt.gca().set_ylim(bottom=ymax, top=ymin)
-    if delta_time > 800:
-        plt.gca().set_xticks(np.arange(xmin, xmax, 125))
+    if delta_time > 1500:
+        xstep = 450
+    elif delta_time > 800:
+        xstep = 125
     elif delta_time > 400:
-        plt.gca().set_xticks(np.arange(xmin, xmax, 50))
+        xstep = 50
     else:
-        plt.gca().set_xticks(np.arange(xmin, xmax, 25))
-    if delta_mag > 20:
+        xstep = 25
+    plt.gca().set_xticks(np.arange(int(np.ceil(xmin / xstep)) * xstep, xmax + 1, xstep))
+    if delta_mag > 15:
         plt.gca().set_yticks(np.arange(ymin, ymax+1, 2))
     else:
         plt.gca().set_yticks(np.arange(ymin, ymax+1, 1))
@@ -1197,7 +1208,7 @@ def process_rest_frame(object_name, output_dir, redshift, save_rest_frame=True,
 
 def process_mosfit(object_name, mosfit_dir, output_dir, data_table=None, redshift=None, plot_parameters=True,
                    plot_corner=True, plot_lc=True, plot_bol=True, calc_rest=True, save_rest_frame=True,
-                   is_slsn=True, phot=None, is_tde=False, exclude=None, host_bh_masses={}):
+                   is_slsn=True, phot=None, is_tde=False, exclude=None, host_bh_masses={}, xmax=None):
     """
     This function processes the MOSFiT output for a given object. Combining the other
     functions in this module.
@@ -1261,7 +1272,7 @@ def process_mosfit(object_name, mosfit_dir, output_dir, data_table=None, redshif
 
     # Plot the MOSFiT light curve and save model light curve
     if plot_lc:
-        plot_mosfit_lc(data, object_name, explosion_time, redshift, output_dir, phot=phot)
+        plot_mosfit_lc(data, object_name, explosion_time, redshift, output_dir, phot=phot, xmax=xmax)
 
     # Create the bolometric evolution
     if plot_bol:
@@ -1271,3 +1282,70 @@ def process_mosfit(object_name, mosfit_dir, output_dir, data_table=None, redshif
     # Calculate rest frame parameters
     if calc_rest:
         process_rest_frame(object_name, output_dir, redshift, save_rest_frame, is_slsn=is_slsn, is_tde=is_tde)
+
+
+def remove_host_extinction(object_name, rv_host=3.1):
+    """
+    Return the MOSFiT bolometric light curve of an object with the
+    host galaxy extinction put back in. The default bolometric
+    luminosities (``<name>_bol.txt``, ``log(Peak_lum)``, ``log(E_rad)``)
+    are intrinsic, i.e. corrected for the host extinction A_V fit by
+    MOSFiT. This function instead returns the luminosity that would be
+    measured without that correction, which is what is usually
+    quoted in papers that do not correct for host extinction.
+
+    For each epoch, the luminosity is scaled by the fraction of the
+    model SED that survives the host extinction. The SED is the MOSFiT
+    suppressed blackbody evaluated at T_med, using the median A_V,
+    cutoff_wavelength, and alpha of the posterior. The same factor is
+    applied to L_low, L_med, and L_high, so the uncertainties do not
+    include the uncertainty on A_V.
+
+    Parameters
+    ----------
+    object_name : str
+        Name of the supernova.
+    rv_host : float, default 3.1
+        R_V of the host galaxy, same as the MOSFiT default.
+
+    Returns
+    -------
+    bol : astropy.table.Table
+        Same as ``get_lc(object_name, 'bol')``, but with L_low, L_med,
+        and L_high including the host extinction, and an extra column
+        ``host_frac`` with the fraction of the luminosity that survives.
+    """
+
+    # Read bolometric light curve and MOSFiT parameters
+    bol = get_lc(object_name, 'bol')
+    params = get_params(object_name)
+    A_V = np.median(params['A_V'])
+    if 'cutoff_wavelength' in params.colnames:
+        cutoff = np.median(params['cutoff_wavelength'])
+        alpha = np.median(params['alpha'])
+    else:
+        # TDE models use a pure blackbody
+        cutoff, alpha = 0.0, 0.0
+
+    # Rest-frame wavelengths and host extinction in magnitudes
+    waves = np.logspace(np.log10(100), np.log10(1e5), 2000)
+    extinct = np.zeros_like(waves)
+    optical = (waves >= 912) & (waves <= 33333)
+    extinct[optical] = odonnell94(waves[optical], A_V, rv_host)
+    lyman = waves < 912
+    extinct[lyman] = mm83(A_V * 1.8e21, waves[lyman])
+    transmission = 10 ** (-0.4 * extinct)
+
+    # Fraction of the luminosity that survives at each epoch
+    host_frac = np.ones(len(bol))
+    for i, T in enumerate(bol['T_med']):
+        if T > 0:
+            sed = mod_blackbody(waves, T, 1.0, cutoff, alpha)
+            host_frac[i] = np.trapz(sed * transmission, waves) / np.trapz(sed, waves)
+
+    # Apply to luminosities
+    for col in ['L_low', 'L_med', 'L_high']:
+        bol[col] = bol[col] * host_frac
+    bol['host_frac'] = host_frac
+
+    return bol

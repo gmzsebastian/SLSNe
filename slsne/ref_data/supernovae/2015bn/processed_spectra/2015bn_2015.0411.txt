@@ -17,6 +17,7 @@
 # TELLURIC_CORRECTED = True
 # FLUX_UNITS = Other
 # WAVE_UNITS = Angstrom
+# SNANA = True
 # COMMENT =
     Wavelength       Flux
 3000.000000 nan

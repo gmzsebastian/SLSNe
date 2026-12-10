@@ -1,5 +1,6 @@
 from ..utils import (define_filters, get_cenwave, quick_cenwave_zeropoint,
-                     check_filters, plot_colors, get_lc, calc_flux_lum)
+                     check_filters, plot_colors, get_lc, calc_flux_lum,
+                     absmag_to_flambda, make_snana)
 from astropy.table import Table
 import os
 import pytest
@@ -128,7 +129,7 @@ def test_plot_colors_unknown_band():
     assert plot_colors('potato') == 'k'
 
 
-def test_get_lc(mocker):
+def test_get_lc():
     # Call the function with a test object name
     phot = get_lc('2018lfe')
 
@@ -138,7 +139,7 @@ def test_get_lc(mocker):
     assert 'MJD' in phot.colnames
 
 
-def test_calc_flux_lum(mocker):
+def test_calc_flux_lum():
     # Create a mock photometry table
     phot = Table({
         'Mag': [-20.0],
@@ -154,3 +155,165 @@ def test_calc_flux_lum(mocker):
     assert isinstance(L_lambda, u.Quantity)
     assert np.isclose(F_lambda.value[0], 0.359850, rtol=1e-5)
     assert np.isclose(L_lambda.value[0], 5.505261e+56, rtol=1e-5)
+
+
+def test_absmag_to_flambda():
+    result = absmag_to_flambda(-20.0, 5500.0)
+    expected = 10 ** (-0.4 * (-20.0 + 48.6)) * 2.99792458e18 / 5500.0 ** 2
+    assert np.isclose(result, expected)
+
+
+def _snana_rows(path, prefix):
+    return [
+        line.split()[1:] for line in path.read_text().splitlines()
+        if line.startswith(prefix)
+    ]
+
+
+def test_make_snana_peak_photometry_is_one_file(tmp_path):
+    output_dir = tmp_path / 'peak_phot'
+    data_path = make_snana(
+        output_dir=output_dir,
+        phase_range=(-2, 2),
+        wavelength_range=(3000, 5000),
+        verbose=False,
+    )
+
+    data_path = output_dir / os.path.basename(data_path)
+    text = data_path.read_text()
+    observations = _snana_rows(data_path, 'OBS:')
+    assert os.path.basename(data_path) == 'slsne_peak_phot.dat'
+    assert not (output_dir / 'SED.INFO').exists()
+    assert 'NVAR: 7' in text
+    assert 'VARLIST: MJD FLT FIELD FLUXCAL FLUXCALERR MAG MAGERR' in text
+    assert 'END_PHOTOMETRY:' in text
+    assert len(observations) > 0
+    assert all(float(row[3]) > 0 for row in observations)
+
+
+def test_make_snana_object_defaults_to_observed_photometry(tmp_path, data_dir):
+    output_dir = tmp_path / '2015bn_phot'
+    data_path = make_snana(
+        source='SN2015bn',
+        output_dir=output_dir,
+        verbose=False,
+    )
+
+    data_path = output_dir / os.path.basename(data_path)
+    text = data_path.read_text()
+    observations = _snana_rows(data_path, 'OBS:')
+    phot = get_lc('2015bn', data_dir=data_dir)
+    expected = np.sum(
+        (np.asarray(phot['UL'], dtype=str) == 'False') &
+        (np.asarray(phot['Ignore'], dtype=str) == 'False') &
+        np.isfinite(np.asarray(phot['Mag'], dtype=float)))
+    assert '# PHOTOMETRY_TYPE = phot' in text
+    assert len(observations) == expected
+    assert np.isclose(float(observations[0][0]), 57042.03)
+
+
+def test_make_snana_object_can_select_rest_model(tmp_path):
+    data_path = make_snana(
+        source='2015bn',
+        lc_type='rest',
+        output_dir=tmp_path,
+        phase_range=(-1, 1),
+        wavelength_range=(4000, 5000),
+        verbose=False,
+    )
+
+    text = (tmp_path / os.path.basename(data_path)).read_text()
+    assert '# PHOTOMETRY_TYPE = rest' in text
+    assert 'REDSHIFT_FINAL: 0.00000000 +- 0.0' in text
+
+
+def test_make_snana_both_keeps_all_spectra_in_one_file(tmp_path):
+    data_path = make_snana(
+        source='SN2015bn',
+        data_type='both',
+        output_dir=tmp_path,
+        phase_range=(-30, 0),
+        wavelength_range=(3000, 9000),
+        wavelength_step=100,
+        verbose=False,
+    )
+
+    data_path = tmp_path / os.path.basename(data_path)
+    text = data_path.read_text()
+    assert len(_snana_rows(data_path, 'OBS:')) > 0
+    assert text.count('SPECTRUM_ID:') > 1
+    assert text.count('SPECTRUM_ID:') == text.count('END_SPECTRUM:')
+    assert 'NVAR_SPEC: 4' in text
+    assert 'VARNAMES_SPEC: LAMMIN LAMMAX FLAM FLAMERR' in text
+    assert not (tmp_path / 'SED.INFO').exists()
+
+
+def test_make_snana_simsed_peak_photometry(tmp_path):
+    output_dir = tmp_path / 'peak_simsed'
+    data_path = make_snana(
+        output_format='simsed',
+        output_dir=output_dir,
+        phase_range=(-2, 2),
+        wavelength_range=(3000, 5000),
+        wavelength_step=100,
+        verbose=False,
+    )
+
+    data = np.loadtxt(data_path)
+    phases = np.unique(data[:, 0])
+    wavelengths = np.unique(data[:, 1])
+    assert np.array_equal(phases, np.arange(-2, 3))
+    assert np.allclose(np.diff(wavelengths), 100.0)
+    assert data.shape == (len(phases) * len(wavelengths), 3)
+    assert np.all(np.isfinite(data[:, 2]))
+    assert np.all(data[:, 2] > 0)
+
+    info = (output_dir / 'SED.INFO').read_text()
+    assert 'FLUX_SCALE: 1.0' in info
+    assert 'OPTMASK_T0SHIFT_PEAKMAG: 0' in info
+    assert 'NPAR: 1' in info
+    assert 'PARNAMES: SLSN_INDEX' in info
+    assert 'SED: slsne_peak_phot.dat 1' in info
+
+
+def test_make_snana_simsed_average_spectroscopy(tmp_path):
+    output_dir = tmp_path / 'peak_spec'
+    data_path = make_snana(
+        source='peak',
+        data_type='spectroscopy',
+        output_format='simsed',
+        output_dir=output_dir,
+        wavelength_range=(3000, 4000),
+        wavelength_step=20,
+        verbose=False,
+    )
+
+    data = np.loadtxt(data_path)
+    phases = np.unique(data[:, 0])
+    wavelengths = np.unique(data[:, 1])
+    assert len(phases) == 8
+    assert phases[0] == -50.0
+    assert phases[-1] == 130.0
+    assert np.allclose(np.diff(wavelengths), 20.0)
+    assert np.all(data[:, 2] >= 0)
+    assert np.nanmax(data[:, 2]) < 10.0
+    assert 'FLUX_UNITS: erg/s/cm^2/Angstrom at 10 pc' in (
+        output_dir / 'SED.INFO').read_text()
+
+
+def test_make_snana_does_not_overwrite_by_default(tmp_path):
+    make_snana(
+        output_dir=tmp_path,
+        phase_range=(-1, 1),
+        wavelength_range=(4000, 5000),
+        wavelength_step=100,
+        verbose=False,
+    )
+    with pytest.raises(FileExistsError):
+        make_snana(
+            output_dir=tmp_path,
+            phase_range=(-1, 1),
+            wavelength_range=(4000, 5000),
+            wavelength_step=100,
+            verbose=False,
+        )

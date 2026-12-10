@@ -73,11 +73,64 @@ filter is causing the problem.
     check_filters(phot)
 
 
+SNANA Exports
+-------------
+
+The ``make_snana`` function converts the package's mean products or an individual object to
+`SNANA <https://github.com/RickKessler/SNANA>`_ format. By default it writes one self-contained
+SNANA event file with an ``OBS:`` photometry table:
+
+.. code-block:: python
+
+    from slsne.utils import make_snana
+
+    data_path = make_snana(
+        source='peak',
+        data_type='phot',
+        output_dir='snana_events',
+    )
+
+For an individual object, ``photometry_type='phot'`` is the default and reads its observed
+``<object>.txt`` light curve. ``'model'`` selects ``<object>_model.txt`` and ``'rest'`` selects
+``<object>_rest.txt``. The equivalent ``lc_type`` alias matches :func:`get_lc`.
+``data_type='both'`` adds every requested spectral epoch to the same event file using SNANA
+``SPECTRUM_*`` and ``SPEC:`` records.
+
+SNANA's SIMSED simulation-model convention is different: it requires a numeric three-column
+time-series file and a separate ``SED.INFO`` index. Select it explicitly:
+
+.. code-block:: python
+
+    model_path = make_snana(
+        source='peak',
+        data_type='spec',
+        output_format='simsed',
+        output_dir='SIMSED.SLSNE_PEAK',
+    )
+
+The SIMSED rows contain rest-frame phase in days, rest wavelength in Angstrom, and
+:math:`F_\lambda` in :math:`\mathrm{erg\,s^{-1}\,cm^{-2}\,\mathring{A}^{-1}}` at 10 pc. The
+wavelength grid is uniform. The numeric grid is also compatible with
+``sncosmo.read_griddata_ascii``. See the :doc:`SNANA tutorial <tutorials/snana>` for the format
+distinction, individual photometry choices, combined photometry/spectroscopy, SIMSED, and SNCosmo
+examples.
+
+.. autofunction:: slsne.utils.make_snana
+
+
 Supernova Parameters
 --------------------
 
 Each supernova in the database has a set of parameters that are either produced directly from ``MOSFiT`` models, derived from these
 models, or measured from observational features. Here we list each parameter, its label, and a description of what it is.
+
+.. note::
+
+    All luminosities and rest-frame magnitudes derived from the ``MOSFiT`` models (e.g. ``log(Peak_lum)``,
+    ``log(E_rad)``, ``r_peak``, and the ``_bol.txt`` and ``_rest.txt`` light curves) are intrinsic, i.e. they are
+    corrected for the host galaxy extinction ``A_V`` fit by ``MOSFiT``. For a few objects with large ``A_V`` this
+    makes them significantly more luminous than the values quoted in discovery papers that do not correct for host
+    extinction. Use ``mosutils.remove_host_extinction`` to get the bolometric light curve without this correction.
 
 .. list-table::
     :widths: 20 20 60
